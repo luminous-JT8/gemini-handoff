@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "gemini-handoff": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/dist/src/index.js"]
+    }
+  }
+}

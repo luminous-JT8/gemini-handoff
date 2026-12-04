@@ -1,0 +1,11 @@
+{
+  "name": "gemini-handoff",
+  "displayName": "Gemini Desktop Handoff",
+  "version": "0.1.0",
+  "description": "Offload heavy thinking, architecture, and standalone generation tasks from Antigravity to your local Gemini Desktop/Web client with zero-token-relay packing, strict ROI caps, and user-controlled model selection.",
+  "suggestedPrompts": [
+    "Configure gemini-handoff desktop app path and mode (ask / manual / off)",
+    "Split this complex task and let me pick which parts to hand off to Gemini Desktop",
+    "Collect the Gemini Desktop reply from my clipboard and show Token ROI stats"
+  ]
+}

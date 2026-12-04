@@ -1,0 +1,32 @@
+{
+  "name": "antigravity-gemini-handoff",
+  "version": "0.1.0",
+  "description": "Token-saving task handoff plugin between Antigravity and Gemini Desktop/Web with strict ROI & stability guardrails.",
+  "type": "module",
+  "main": "dist/src/index.js",
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test dist/tests/*.test.js",
+    "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\""
+  },
+  "keywords": [
+    "antigravity",
+    "plugin",
+    "mcp",
+    "gemini",
+    "handoff",
+    "token-saving"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}
