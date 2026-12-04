@@ -1,6 +1,8 @@
 # Antigravity Gemini Handoff (`gemini-handoff`)
 
-An open-source **Antigravity** plugin (MCP Server + Skill) that offloads heavy-reasoning, architecture design, long-document review, and standalone code generation tasks from Antigravity to your local **Gemini Desktop / Web** client — with **zero-token-relay packing**, **user-controlled model selection**, **strict Token ROI caps**, and **crash-proof stdio isolation**.
+An open-source **Antigravity** plugin (MCP Server + Skill) that **automatically offloads** heavy-reasoning, architecture design, long-document review, and standalone code generation subtasks from Antigravity to **Gemini** — with **zero manual copy-paste**, **zero-token-relay disk packing**, **hybrid execution engines**, and **strict Token ROI caps**.
+
+> **You only decide two things**: ① whether the plugin is on (`ask` / `manual` / `off`), and ② which recommended subtasks to check off. Packing, sending, waiting, and compact summary collection all happen automatically.
 
 ---
 
@@ -17,12 +19,26 @@ An open-source **Antigravity** plugin (MCP Server + Skill) that offloads heavy-r
 
 ```mermaid
 flowchart LR
-    A["Antigravity Agent"] -->|"1. Pass goal + filePaths"| B["gemini-handoff MCP Server"]
-    B -->|"2. Read disk directly + trim + clipboard"| C["Gemini Desktop / Web"]
-    C -->|"3. User picks model, sends & copies reply"| B
-    B -->|"4. Save full reply + return <=4KB summary"| A
-    A -->|"5. Fetch specific section on demand & verify"| A
+    A["Antigravity Agent"] -->|"1. User checks subtasks → handoff_run(goal + filePaths)"| B["gemini-handoff MCP Server"]
+    B -->|"2. Read disk directly + trim (0 tokens relayed)"| C["Hybrid Transport Engine"]
+    C -->|"desktop_auto (UIA) / gemini_cli / api"| D["Gemini Desktop or Headless Gemini"]
+    D -->|"3. Auto-capture reply → .handoff/inbox/"| B
+    B -->|"4. Return <=4KB summary + section index"| A
+    A -->|"5. Pull only needed code blocks & verify"| A
 ```
+
+---
+
+## Hybrid Transport Engines (Switch Anytime)
+
+Configure `transport` via `handoff_config`:
+
+| Transport | How It Works | Cost / Trade-off |
+| :--- | :--- | :--- |
+| **`desktop_auto`** *(Default)* | Automatically launches/focuses local Gemini Desktop (`F:\Gemini\App`), pastes prompt, sends, waits for completion, clicks Copy, and collects Markdown via Windows UI Automation. Falls back cleanly to `clipboard` if UIA cannot reach the window. | **Zero extra API cost** (uses your Gemini Desktop subscription). |
+| **`gemini_cli`** | Spawns Google's official `@google/gemini-cli` headlessly via stdin/stdout. | **100% background, zero window focus stealing, parallelizable** (uses Gemini CLI OAuth quota). |
+| **`api`** | Calls official Google Generative Language REST API using `GEMINI_API_KEY` (Node 20+ native `fetch`, zero extra deps). | **100% background & deterministic** (uses AI Studio API key). |
+| **`clipboard`** | Classic manual clipboard + desktop launch mode. | Zero automation dependencies; always available as fallback. |
 
 ---
 
@@ -75,11 +91,11 @@ Switch modes anytime via `handoff_config` (or just tell Antigravity):
 
 | Tool | Purpose |
 | :--- | :--- |
-| `handoff_config` | Get/set `enabled`, `mode` (`ask` / `manual` / `off`), `desktopAppPath`, `autoLaunchDesktop`, `defaultModelHint`. |
-| `handoff_pack` | Read local files directly from disk, build contract prompt, write `.handoff/outbox/<taskId>.md`, copy to clipboard, and optionally launch Gemini Desktop. |
-| `handoff_collect` | Collect reply from clipboard / inbox file, save full raw text to `.handoff/inbox/`, return compact summary + section index. |
+| `handoff_config` | Get/set `enabled`, `mode` (`ask` / `manual` / `off`), `transport` (`desktop_auto` / `gemini_cli` / `api` / `clipboard`), `desktopAppPath`, `cliCommand`, `apiModel`, `desktopTimeoutSec`. |
+| `handoff_run` | **Primary zero-copy-paste tool**: reads files directly from disk, dispatches via configured transport, waits for Gemini's reply, saves full output to `.handoff/inbox/`, and returns `<= 4KB` summary + section index. |
 | `handoff_read_section` | Read a single parsed code block (`S1`, `S2`, ...) on demand with strict byte caps. |
 | `handoff_stats` | Display cumulative Token ROI ledger and recent tasks. |
+| `handoff_pack` / `handoff_collect` | Manual two-step pack & collect tools kept for custom workflows and clipboard fallback. |
 
 ---
 

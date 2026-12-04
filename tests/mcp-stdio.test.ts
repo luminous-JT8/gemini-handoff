@@ -25,7 +25,7 @@ afterEach(async () => {
 });
 
 describe("MCP stdio server end-to-end protocol & stability", () => {
-  it("lists all 5 tools, executes full lifecycle, enforces response cap, and survives errors", async () => {
+  it("lists all 6 tools, executes full lifecycle + automated handoff_run, enforces response cap, and survives errors", async () => {
     const serverEntry = path.resolve(process.cwd(), "dist", "src", "index.js");
     const transport = new StdioClientTransport({
       command: process.execPath,
@@ -50,6 +50,7 @@ describe("MCP stdio server end-to-end protocol & stability", () => {
       "handoff_config",
       "handoff_pack",
       "handoff_read_section",
+      "handoff_run",
       "handoff_stats",
     ]);
 
@@ -134,5 +135,79 @@ describe("MCP stdio server end-to-end protocol & stability", () => {
     const statsJson = JSON.parse(statsText) as { totalPackedTasks: number; totalCollectedTasks: number };
     assert.equal(statsJson.totalPackedTasks, 1);
     assert.equal(statsJson.totalCollectedTasks, 1);
+
+    // 7. Automated one-shot handoff_run via headless CLI transport (zero manual copy-paste)
+    const mockCliPath = path.join(tempWorkspace, "mock-gemini.mjs");
+    fs.writeFileSync(
+      mockCliPath,
+      `
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => { input += c; });
+process.stdin.on("end", () => {
+  process.stdout.write([
+    "<<<HANDOFF_SUMMARY>>>",
+    "- Automated headless review completed (" + input.length + " chars received)",
+    "<<<END_SUMMARY>>>",
+    "\\\`\\\`\\\`ts file=sample.ts",
+    "export const answer = 99;",
+    "\\\`\\\`\\\`"
+  ].join("\\n"));
+});
+`,
+      "utf8"
+    );
+
+    const cliCfgRes = await client.callTool({
+      name: "handoff_config",
+      arguments: {
+        action: "set",
+        transport: "gemini_cli",
+        cliCommand: `"${process.execPath}" "${mockCliPath}"`,
+      },
+    });
+    assert.notEqual(cliCfgRes.isError, true);
+
+    const runRes = await client.callTool({
+      name: "handoff_run",
+      arguments: {
+        title: "Automated CLI Handoff",
+        goal: "Review sample.ts and return updated constant automatically",
+        workspaceRoot: tempWorkspace,
+        filePaths: ["sample.ts"],
+      },
+    });
+    assert.notEqual(runRes.isError, true);
+    const runText = (runRes.content as Array<{ type: string; text: string }>)[0].text;
+    const runJson = JSON.parse(runText) as {
+      status: string;
+      automated: boolean;
+      transportUsed: string;
+      taskId: string;
+      collection?: { summary: string; sections: Array<{ sectionId: string }> };
+    };
+    assert.equal(runJson.status, "completed");
+    assert.equal(runJson.automated, true);
+    assert.equal(runJson.transportUsed, "gemini_cli");
+    assert.ok(runJson.collection?.summary.includes("Automated headless review completed"));
+    assert.equal(runJson.collection?.sections.length, 1);
+
+    // 8. Graceful fallback when api transport has no GEMINI_API_KEY
+    const fallbackRes = await client.callTool({
+      name: "handoff_run",
+      arguments: {
+        title: "API Fallback Check",
+        goal: "Verify graceful fallback when GEMINI_API_KEY is unset",
+        workspaceRoot: tempWorkspace,
+        transport: "api",
+      },
+    });
+    assert.notEqual(fallbackRes.isError, true);
+    const fbJson = JSON.parse(
+      (fallbackRes.content as Array<{ type: string; text: string }>)[0].text
+    ) as { status: string; automated: boolean; fallbackReason?: string };
+    assert.equal(fbJson.status, "awaiting_manual_collect");
+    assert.equal(fbJson.automated, false);
+    assert.ok(fbJson.fallbackReason?.includes("GEMINI_API_KEY"));
   });
 });

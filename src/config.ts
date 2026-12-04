@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 export type HandoffMode = "ask" | "manual" | "off";
+export type HandoffTransport = "desktop_auto" | "gemini_cli" | "api" | "clipboard";
 
 export interface HandoffLimits {
   maxFilesPerTask: number;
@@ -15,18 +16,26 @@ export interface HandoffLimits {
 export interface HandoffConfig {
   enabled: boolean;
   mode: HandoffMode;
+  transport: HandoffTransport;
   desktopAppPath: string;
   autoLaunchDesktop: boolean;
   defaultModelHint: string;
+  cliCommand: string;
+  apiModel: string;
+  desktopTimeoutSec: number;
   limits: HandoffLimits;
 }
 
 export const DEFAULT_CONFIG: HandoffConfig = {
   enabled: true,
   mode: "ask",
+  transport: "desktop_auto",
   desktopAppPath: "",
   autoLaunchDesktop: true,
   defaultModelHint: "Gemini 2.5 Pro / Thinking",
+  cliCommand: "gemini",
+  apiModel: "gemini-2.5-pro",
+  desktopTimeoutSec: 180,
   limits: {
     maxFilesPerTask: 20,
     maxFileBytes: 40_000,
@@ -65,10 +74,18 @@ export function loadConfig(): HandoffConfig {
       parsed.mode === "ask" || parsed.mode === "manual" || parsed.mode === "off"
         ? parsed.mode
         : DEFAULT_CONFIG.mode;
+    const transport: HandoffTransport =
+      parsed.transport === "desktop_auto" ||
+      parsed.transport === "gemini_cli" ||
+      parsed.transport === "api" ||
+      parsed.transport === "clipboard"
+        ? parsed.transport
+        : DEFAULT_CONFIG.transport;
 
     return {
       enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : DEFAULT_CONFIG.enabled,
       mode,
+      transport,
       desktopAppPath:
         typeof parsed.desktopAppPath === "string"
           ? parsed.desktopAppPath
@@ -81,6 +98,20 @@ export function loadConfig(): HandoffConfig {
         typeof parsed.defaultModelHint === "string" && parsed.defaultModelHint.trim()
           ? parsed.defaultModelHint.trim()
           : DEFAULT_CONFIG.defaultModelHint,
+      cliCommand:
+        typeof parsed.cliCommand === "string" && parsed.cliCommand.trim()
+          ? parsed.cliCommand.trim()
+          : DEFAULT_CONFIG.cliCommand,
+      apiModel:
+        typeof parsed.apiModel === "string" && parsed.apiModel.trim()
+          ? parsed.apiModel.trim()
+          : DEFAULT_CONFIG.apiModel,
+      desktopTimeoutSec: clampNumber(
+        parsed.desktopTimeoutSec,
+        DEFAULT_CONFIG.desktopTimeoutSec,
+        15,
+        600
+      ),
       limits: {
         maxFilesPerTask: clampNumber(
           parsed.limits?.maxFilesPerTask,

@@ -9,6 +9,7 @@ import { collectTask, readCollectedSection } from "./inbox.js";
 import { readLedgerSummary } from "./ledger.js";
 import { packTask } from "./packer.js";
 import { resolveDesktopExecutable } from "./platform.js";
+import { runHandoffTask } from "./runner.js";
 import { truncateUtf8 } from "./security.js";
 
 // Guardrail: NEVER allow accidental console.log to pollute MCP stdio JSON-RPC stream.
@@ -42,14 +43,18 @@ export function createServer(): McpServer {
   // 1. handoff_config
   server.tool(
     "handoff_config",
-    "Get or update gemini-handoff plugin settings: enable/disable, mode (ask | manual | off), Gemini desktop app path, auto-launch, and default model hint.",
+    "Get or update gemini-handoff plugin settings: enable/disable, mode (ask | manual | off), transport (desktop_auto | gemini_cli | api | clipboard), Gemini desktop app path, CLI command, API model, and timeout.",
     {
       action: z.enum(["get", "set"]).default("get"),
       enabled: z.boolean().optional(),
       mode: z.enum(["ask", "manual", "off"]).optional(),
+      transport: z.enum(["desktop_auto", "gemini_cli", "api", "clipboard"]).optional(),
       desktopAppPath: z.string().optional(),
       autoLaunchDesktop: z.boolean().optional(),
       defaultModelHint: z.string().optional(),
+      cliCommand: z.string().optional(),
+      apiModel: z.string().optional(),
+      desktopTimeoutSec: z.number().int().min(15).max(600).optional(),
     },
     async (args) => {
       const cfg = loadConfig();
@@ -58,6 +63,7 @@ export function createServer(): McpServer {
           const updated = saveConfig({
             ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
             ...(args.mode !== undefined ? { mode: args.mode } : {}),
+            ...(args.transport !== undefined ? { transport: args.transport } : {}),
             ...(args.desktopAppPath !== undefined
               ? { desktopAppPath: args.desktopAppPath }
               : {}),
@@ -66,6 +72,11 @@ export function createServer(): McpServer {
               : {}),
             ...(args.defaultModelHint !== undefined
               ? { defaultModelHint: args.defaultModelHint }
+              : {}),
+            ...(args.cliCommand !== undefined ? { cliCommand: args.cliCommand } : {}),
+            ...(args.apiModel !== undefined ? { apiModel: args.apiModel } : {}),
+            ...(args.desktopTimeoutSec !== undefined
+              ? { desktopTimeoutSec: args.desktopTimeoutSec }
               : {}),
           });
           const resolvedExe = resolveDesktopExecutable(updated.desktopAppPath);
@@ -98,7 +109,38 @@ export function createServer(): McpServer {
     }
   );
 
-  // 2. handoff_pack
+  // 2. handoff_run (primary zero-touch automated handoff)
+  server.tool(
+    "handoff_run",
+    "One-shot zero-copy-paste handoff: reads local files directly from disk, dispatches to Gemini via configured transport (desktop_auto | gemini_cli | api | clipboard), waits for the reply, saves full output to .handoff/inbox/, and returns ONLY a compact <=4KB summary + code section index.",
+    {
+      title: z.string().min(2).max(120),
+      goal: z.string().min(10).max(4000),
+      workspaceRoot: z.string().optional(),
+      filePaths: z.array(z.string()).max(20).optional(),
+      recommendedModel: z.string().max(80).optional(),
+      expectedFormat: z
+        .enum(["markdown", "code_blocks", "unified_diff", "json"])
+        .optional(),
+      constraints: z.array(z.string()).max(15).optional(),
+      transport: z.enum(["desktop_auto", "gemini_cli", "api", "clipboard"]).optional(),
+    },
+    async (args) => {
+      const cfg = loadConfig();
+      try {
+        const result = await runHandoffTask(args, cfg);
+        return formatToolResponse(result, cfg.limits.maxResponseBytes);
+      } catch (err) {
+        return formatToolResponse(
+          { error: err instanceof Error ? err.message : String(err) },
+          cfg.limits.maxResponseBytes,
+          true
+        );
+      }
+    }
+  );
+
+  // 3. handoff_pack (manual / custom dispatch fallback)
   server.tool(
     "handoff_pack",
     "Zero-token-relay task packer: reads specified local files directly from disk (bypassing Antigravity context), applies size guardrails, writes to .handoff/outbox, copies to clipboard, and optionally launches Gemini Desktop.",

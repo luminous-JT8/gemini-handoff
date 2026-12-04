@@ -1,0 +1,584 @@
+import { spawn } from "node:child_process";
+import { HandoffConfig, HandoffTransport } from "./config.js";
+import { launchDesktopApp, resolveDesktopExecutable, writeClipboard } from "./platform.js";
+
+export interface TransportDispatchInput {
+  promptText: string;
+  taskId: string;
+  recommendedModel: string;
+  config: HandoffConfig;
+  transportOverride?: HandoffTransport;
+}
+
+export interface TransportDispatchResult {
+  transportUsed: HandoffTransport;
+  automated: boolean;
+  replyText?: string;
+  clipboardCopied: boolean;
+  desktopLaunched: boolean;
+  fallbackReason?: string;
+  diagnostics: string[];
+}
+
+const REPLY_START = "<<<GEMINI_HANDOFF_REPLY_B64>>>";
+const REPLY_END = "<<<END_GEMINI_HANDOFF_REPLY_B64>>>";
+
+function buildWindowsUiaScript(exePath: string, timeoutSec: number): string {
+  const escapedExe = exePath.replace(/'/g, "''");
+  return `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
+
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class HandoffWin32 {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+}
+"@
+
+function Find-GeminiWindow {
+  $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    ($_.ProcessName -match '^Gemini' -or $_.MainWindowTitle -match 'Gemini') -and $_.MainWindowHandle -ne 0
+  }
+  foreach ($p in $procs) {
+    if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
+      return $p.MainWindowHandle
+    }
+  }
+  return [IntPtr]::Zero
+}
+
+function Invoke-OrClick($el) {
+  try {
+    $inv = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+    if ($inv) {
+      $inv.Invoke()
+      return $true
+    }
+  } catch {}
+  try {
+    $rect = $el.Current.BoundingRectangle
+    if ($rect.Width -gt 0 -and $rect.Height -gt 0) {
+      $cx = [int]($rect.Left + $rect.Width / 2)
+      $cy = [int]($rect.Top + $rect.Height / 2)
+      [HandoffWin32]::SetCursorPos($cx, $cy) | Out-Null
+      Start-Sleep -Milliseconds 60
+      [HandoffWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+      [HandoffWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+      return $true
+    }
+  } catch {}
+  return $false
+}
+
+function Get-Buttons($root) {
+  $cond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Button
+  )
+  return $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+}
+
+function Get-ResponseCopyButtons($root) {
+  $btns = Get-Buttons $root
+  $matches = @()
+  for ($i = 0; $i -lt $btns.Count; $i++) {
+    $b = $btns.Item($i)
+    try {
+      $n = $b.Current.Name
+      if ($n -match '^(Copy response|Copy|复制回复|复制)$' -or $n -match 'Copy response|复制回复') {
+        $rect = $b.Current.BoundingRectangle
+        if ($rect.Width -gt 0 -and $rect.Height -gt 0) {
+          $matches += $b
+        }
+      }
+    } catch {}
+  }
+  return $matches
+}
+
+function Has-StopButton($root) {
+  $btns = Get-Buttons $root
+  for ($i = 0; $i -lt $btns.Count; $i++) {
+    $b = $btns.Item($i)
+    try {
+      $n = $b.Current.Name
+      if ($n -match 'Stop generating|Stop response|停止生成|停止回答|^Stop$|^停止$') {
+        $rect = $b.Current.BoundingRectangle
+        if ($rect.Width -gt 0 -and $rect.Height -gt 0) {
+          return $true
+        }
+      }
+    } catch {}
+  }
+  return $false
+}
+
+$hwnd = Find-GeminiWindow
+if ($hwnd -eq [IntPtr]::Zero -and '${escapedExe}') {
+  Start-Process -FilePath '${escapedExe}' | Out-Null
+  for ($w = 0; $w -lt 20; $w++) {
+    Start-Sleep -Milliseconds 500
+    $hwnd = Find-GeminiWindow
+    if ($hwnd -ne [IntPtr]::Zero) { break }
+  }
+}
+
+if ($hwnd -eq [IntPtr]::Zero) {
+  Write-Error "UIA_NO_WINDOW: Could not find a visible Gemini Desktop window."
+  exit 2
+}
+
+if ([HandoffWin32]::IsIconic($hwnd)) {
+  [HandoffWin32]::ShowWindow($hwnd, 9) | Out-Null
+}
+[HandoffWin32]::SetForegroundWindow($hwnd) | Out-Null
+Start-Sleep -Milliseconds 500
+
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+
+# Locate prompt Edit control
+$editCond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.ControlType]::Edit
+)
+$edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
+$targetEdit = $null
+$fallbackEdit = $null
+$maxBottom = -1.0
+
+for ($i = 0; $i -lt $edits.Count; $i++) {
+  $e = $edits.Item($i)
+  try {
+    $rect = $e.Current.BoundingRectangle
+    if ($rect.Width -lt 40 -or $rect.Height -lt 16) { continue }
+    $n = $e.Current.Name
+    if ($n -match 'prompt|gemini|ask|message|提示|提问|输入') {
+      $targetEdit = $e
+      break
+    }
+    if ($rect.Bottom -gt $maxBottom) {
+      $maxBottom = $rect.Bottom
+      $fallbackEdit = $e
+    }
+  } catch {}
+}
+if (-not $targetEdit) { $targetEdit = $fallbackEdit }
+if (-not $targetEdit) {
+  Write-Error "UIA_NO_INPUT: Could not locate the Gemini prompt input box."
+  exit 3
+}
+
+$copyBefore = @(Get-ResponseCopyButtons $root).Count
+
+# Focus input, paste prompt from clipboard, and send
+try { $targetEdit.SetFocus() } catch {}
+Invoke-OrClick $targetEdit | Out-Null
+Start-Sleep -Milliseconds 250
+[System.Windows.Forms.SendKeys]::SendWait('^v')
+Start-Sleep -Milliseconds 450
+
+# Prefer clicking Send button if present; otherwise press Enter
+$sent = $false
+$btns = Get-Buttons $root
+for ($i = 0; $i -lt $btns.Count; $i++) {
+  $b = $btns.Item($i)
+  try {
+    $n = $b.Current.Name
+    if ($n -match '^(Send|Send message|Submit|发送|提交)$' -and $b.Current.IsEnabled) {
+      if (Invoke-OrClick $b) {
+        $sent = $true
+        break
+      }
+    }
+  } catch {}
+}
+if (-not $sent) {
+  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+}
+
+# Wait for generation to finish
+$deadline = (Get-Date).AddSeconds(${timeoutSec})
+$sawGenerating = $false
+$stableTicks = 0
+$lastCopyCount = $copyBefore
+
+Start-Sleep -Seconds 2
+while ((Get-Date) -lt $deadline) {
+  $stopping = Has-StopButton $root
+  $copyNow = @(Get-ResponseCopyButtons $root)
+  if ($stopping) {
+    $sawGenerating = $true
+    $stableTicks = 0
+  } else {
+    if ($copyNow.Count -gt $copyBefore -or ($sawGenerating -and $copyNow.Count -gt 0)) {
+      if ($copyNow.Count -eq $lastCopyCount) {
+        $stableTicks++
+      } else {
+        $stableTicks = 0
+      }
+      if ($stableTicks -ge 2) {
+        break
+      }
+    }
+  }
+  $lastCopyCount = $copyNow.Count
+  Start-Sleep -Milliseconds 1500
+}
+
+$finalCopies = @(Get-ResponseCopyButtons $root)
+if ($finalCopies.Count -eq 0) {
+  Write-Error "UIA_NO_COPY_BUTTON: Generation finished or timed out, but no Copy button was found."
+  exit 4
+}
+
+# Click the latest response Copy button to capture lossless Markdown
+$targetCopy = $finalCopies[$finalCopies.Count - 1]
+Invoke-OrClick $targetCopy | Out-Null
+Start-Sleep -Milliseconds 500
+
+$reply = Get-Clipboard -Raw
+if (-not $reply) {
+  Write-Error "UIA_EMPTY_CLIPBOARD: Copy button clicked, but clipboard was empty."
+  exit 5
+}
+
+$b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($reply))
+Write-Output "${REPLY_START}$b64${REPLY_END}"
+`;
+}
+
+async function runDesktopAuto(
+  input: TransportDispatchInput
+): Promise<TransportDispatchResult> {
+  const diagnostics: string[] = [];
+  const clipRes = await writeClipboard(input.promptText);
+  const exePath = resolveDesktopExecutable(input.config.desktopAppPath);
+
+  if (process.platform !== "win32") {
+    const launchRes = input.config.autoLaunchDesktop
+      ? launchDesktopApp(input.config.desktopAppPath)
+      : { launched: false, message: "Skipped launch." };
+    diagnostics.push("desktop_auto UIA driver currently targets Windows; falling back to clipboard.");
+    return {
+      transportUsed: "desktop_auto",
+      automated: false,
+      clipboardCopied: clipRes.ok,
+      desktopLaunched: launchRes.launched,
+      fallbackReason: "desktop_auto requires Windows UI Automation; prompt is ready in clipboard.",
+      diagnostics,
+    };
+  }
+
+  if (!clipRes.ok) {
+    return {
+      transportUsed: "desktop_auto",
+      automated: false,
+      clipboardCopied: false,
+      desktopLaunched: false,
+      fallbackReason: `Clipboard write failed before desktop_auto: ${clipRes.error ?? "unknown"}`,
+      diagnostics,
+    };
+  }
+
+  const script = buildWindowsUiaScript(exePath ?? "", input.config.desktopTimeoutSec);
+  const encodedScript = Buffer.from(script, "utf16le").toString("base64");
+  const timeoutMs = (input.config.desktopTimeoutSec + 20) * 1000;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res: TransportDispatchResult) => {
+      if (!settled) {
+        settled = true;
+        resolve(res);
+      }
+    };
+
+    const child = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", encodedScript],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      }
+    );
+
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish({
+        transportUsed: "desktop_auto",
+        automated: false,
+        clipboardCopied: true,
+        desktopLaunched: Boolean(exePath),
+        fallbackReason: `desktop_auto timed out after ${input.config.desktopTimeoutSec}s. Reply may still be generating in Gemini Desktop; copy it and run handoff_collect.`,
+        diagnostics: [...diagnostics, stderr.trim()].filter(Boolean),
+      });
+    }, timeoutMs);
+
+    child.stdout?.on("data", (c: Buffer) => {
+      stdout += c.toString("utf8");
+    });
+    child.stderr?.on("data", (c: Buffer) => {
+      stderr += c.toString("utf8");
+    });
+
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      finish({
+        transportUsed: "desktop_auto",
+        automated: false,
+        clipboardCopied: true,
+        desktopLaunched: Boolean(exePath),
+        fallbackReason: `desktop_auto process error: ${err.message}`,
+        diagnostics,
+      });
+    });
+
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const startIdx = stdout.indexOf(REPLY_START);
+      const endIdx = stdout.indexOf(REPLY_END);
+      if (code === 0 && startIdx !== -1 && endIdx > startIdx) {
+        const b64 = stdout.slice(startIdx + REPLY_START.length, endIdx).trim();
+        const replyText = Buffer.from(b64, "base64").toString("utf8");
+        if (replyText.trim() && replyText.trim() !== input.promptText.trim()) {
+          finish({
+            transportUsed: "desktop_auto",
+            automated: true,
+            replyText,
+            clipboardCopied: true,
+            desktopLaunched: true,
+            diagnostics: ["Captured Gemini Desktop reply automatically via Windows UIA."],
+          });
+          return;
+        }
+      }
+
+      const reason =
+        stderr.trim() ||
+        `desktop_auto exited with code ${code} without capturing a new reply. Prompt is still in clipboard & outbox.`;
+      finish({
+        transportUsed: "desktop_auto",
+        automated: false,
+        clipboardCopied: true,
+        desktopLaunched: Boolean(exePath),
+        fallbackReason: reason,
+        diagnostics: [...diagnostics, reason],
+      });
+    });
+  });
+}
+
+async function runGeminiCli(
+  input: TransportDispatchInput
+): Promise<TransportDispatchResult> {
+  const cliCmd = input.config.cliCommand.trim() || "gemini";
+  const args: string[] = [];
+  // Pass model only if it looks like a clean model slug (e.g. gemini-2.5-pro)
+  const modelCandidate = input.config.apiModel?.trim();
+  if (modelCandidate && /^[a-zA-Z0-9._-]+$/.test(modelCandidate)) {
+    args.push("-m", modelCandidate);
+  }
+  const timeoutMs = input.config.desktopTimeoutSec * 1000;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res: TransportDispatchResult) => {
+      if (!settled) {
+        settled = true;
+        resolve(res);
+      }
+    };
+
+    const child = spawn(cliCmd, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      shell: process.platform === "win32",
+    });
+
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish({
+        transportUsed: "gemini_cli",
+        automated: false,
+        clipboardCopied: false,
+        desktopLaunched: false,
+        fallbackReason: `gemini_cli ("${cliCmd}") timed out after ${input.config.desktopTimeoutSec}s.`,
+        diagnostics: [stderr.trim()].filter(Boolean),
+      });
+    }, timeoutMs);
+
+    child.stdout?.on("data", (c: Buffer) => {
+      stdout += c.toString("utf8");
+    });
+    child.stderr?.on("data", (c: Buffer) => {
+      stderr += c.toString("utf8");
+    });
+    child.stdin?.on("error", () => {});
+
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      finish({
+        transportUsed: "gemini_cli",
+        automated: false,
+        clipboardCopied: false,
+        desktopLaunched: false,
+        fallbackReason: `Failed to spawn "${cliCmd}": ${err.message}. Install @google/gemini-cli or switch transport via handoff_config.`,
+        diagnostics: [err.message],
+      });
+    });
+
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0 && stdout.trim()) {
+        finish({
+          transportUsed: "gemini_cli",
+          automated: true,
+          replyText: stdout.trim(),
+          clipboardCopied: false,
+          desktopLaunched: false,
+          diagnostics: [`Executed headless via "${cliCmd}".`],
+        });
+      } else {
+        finish({
+          transportUsed: "gemini_cli",
+          automated: false,
+          clipboardCopied: false,
+          desktopLaunched: false,
+          fallbackReason:
+            stderr.trim() || `gemini_cli exited with code ${code} and empty output.`,
+          diagnostics: [stderr.trim()].filter(Boolean),
+        });
+      }
+    });
+
+    child.stdin?.end(input.promptText, "utf8");
+  });
+}
+
+async function runGeminiApi(
+  input: TransportDispatchInput
+): Promise<TransportDispatchResult> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      transportUsed: "api",
+      automated: false,
+      clipboardCopied: false,
+      desktopLaunched: false,
+      fallbackReason:
+        "GEMINI_API_KEY environment variable is not set. Set GEMINI_API_KEY or switch transport to desktop_auto / gemini_cli.",
+      diagnostics: ["Missing GEMINI_API_KEY"],
+    };
+  }
+
+  const model = input.config.apiModel.trim() || "gemini-2.5-pro";
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: input.promptText }] }],
+      }),
+      signal: AbortSignal.timeout(input.config.desktopTimeoutSec * 1000),
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      return {
+        transportUsed: "api",
+        automated: false,
+        clipboardCopied: false,
+        desktopLaunched: false,
+        fallbackReason: `Gemini API HTTP ${res.status}: ${errBody.slice(0, 300)}`,
+        diagnostics: [`HTTP ${res.status}`],
+      };
+    }
+
+    const data = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const replyText =
+      data.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text ?? "")
+        .join("\n")
+        .trim() ?? "";
+
+    if (!replyText) {
+      return {
+        transportUsed: "api",
+        automated: false,
+        clipboardCopied: false,
+        desktopLaunched: false,
+        fallbackReason: "Gemini API returned an empty response.",
+        diagnostics: ["Empty candidates"],
+      };
+    }
+
+    return {
+      transportUsed: "api",
+      automated: true,
+      replyText,
+      clipboardCopied: false,
+      desktopLaunched: false,
+      diagnostics: [`Executed headless via Gemini API (${model}).`],
+    };
+  } catch (err) {
+    return {
+      transportUsed: "api",
+      automated: false,
+      clipboardCopied: false,
+      desktopLaunched: false,
+      fallbackReason: `Gemini API request failed: ${err instanceof Error ? err.message : String(err)}`,
+      diagnostics: [String(err)],
+    };
+  }
+}
+
+async function runClipboard(
+  input: TransportDispatchInput
+): Promise<TransportDispatchResult> {
+  const clipRes = await writeClipboard(input.promptText);
+  const launchRes = input.config.autoLaunchDesktop
+    ? launchDesktopApp(input.config.desktopAppPath)
+    : { launched: false, message: "Desktop auto-launch skipped." };
+
+  return {
+    transportUsed: "clipboard",
+    automated: false,
+    clipboardCopied: clipRes.ok,
+    desktopLaunched: launchRes.launched,
+    fallbackReason: clipRes.ok ? undefined : clipRes.error,
+    diagnostics: [launchRes.message],
+  };
+}
+
+export async function dispatchViaTransport(
+  input: TransportDispatchInput
+): Promise<TransportDispatchResult> {
+  const transport = input.transportOverride ?? input.config.transport;
+  switch (transport) {
+    case "desktop_auto":
+      return runDesktopAuto(input);
+    case "gemini_cli":
+      return runGeminiCli(input);
+    case "api":
+      return runGeminiApi(input);
+    case "clipboard":
+    default:
+      return runClipboard(input);
+  }
+}
