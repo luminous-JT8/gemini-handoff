@@ -136,51 +136,49 @@ function Get-ResponseCopyButtons($root) {
   return $matches
 }
 
-function Copy-ViaTrustedActivation($hwnd, $root, $btn) {
+function Copy-ViaTrustedActivation($hwnd, $root) {
   Set-Clipboard -Value '__GEMINI_HANDOFF_PENDING__'
   [HandoffWin32]::ForceForeground($hwnd)
-  Start-Sleep -Milliseconds 200
+  Start-Sleep -Milliseconds 300
 
-  # Scroll button into the visible viewport (Gemini responses can extend below the window bottom)
+  # 1. Scroll the chat pane to the very bottom first so the latest response action bar is inside the visible viewport
+  try {
+    $winRect = $root.Current.BoundingRectangle
+    $savedPos = [System.Windows.Forms.Cursor]::Position
+    $cxWin = [int]($winRect.Left + $winRect.Width * 0.6)
+    $cyWin = [int]($winRect.Top + $winRect.Height * 0.5)
+    [HandoffWin32]::SetCursorPos($cxWin, $cyWin) | Out-Null
+    for ($s = 0; $s -lt 8; $s++) {
+      [HandoffWin32]::mouse_event(0x0800, 0, 0, [uint32]4294966936, [UIntPtr]::Zero)
+      Start-Sleep -Milliseconds 60
+    }
+    [HandoffWin32]::SetCursorPos($savedPos.X, $savedPos.Y) | Out-Null
+    Start-Sleep -Milliseconds 400
+  } catch {}
+
+  # 2. Re-query Copy buttons AFTER scrolling so we never hold a stale/detached Chromium UIA reference
+  $freshCopies = @(Get-ResponseCopyButtons $root)
+  if ($freshCopies.Count -eq 0) {
+    return $null
+  }
+  $btn = $freshCopies[$freshCopies.Count - 1]
+  $script:LastCopyBtn = $btn
+
   try {
     $scroll = $btn.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern)
     if ($scroll) { $scroll.ScrollIntoView() }
   } catch {}
   Start-Sleep -Milliseconds 250
 
-  # Tier 1: Focus button + keyboard ENTER (creates Chromium transient userActivation without moving mouse)
-  try {
-    $btn.SetFocus()
-    Start-Sleep -Milliseconds 150
-    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-    Start-Sleep -Milliseconds 500
-    $clip = Get-Clipboard -Raw
-    if ($clip -and $clip.Trim() -ne '__GEMINI_HANDOFF_PENDING__') {
-      return $clip
-    }
-  } catch {}
-
-  # Tier 2: Re-read bounds after scrolling and perform real mouse click inside window bounds
+  # 3. Tier 1: Real physical-pixel mouse click on button center (dpiOk=True + fgMatch=True -> trusted Chromium gesture)
   try {
     $winRect = $root.Current.BoundingRectangle
     $rect = $btn.Current.BoundingRectangle
-    if ($rect.Bottom -gt $winRect.Bottom -or $rect.Top -lt $winRect.Top) {
-      # Scroll chat pane down using PageDown so the action bar enters the viewport
-      $cxWin = [int]($winRect.Left + $winRect.Width / 2)
-      $cyWin = [int]($winRect.Top + $winRect.Height / 2)
-      [HandoffWin32]::SetCursorPos($cxWin, $cyWin) | Out-Null
-      for ($s = 0; $s -lt 6; $s++) {
-        [HandoffWin32]::mouse_event(0x0800, 0, 0, [uint32]4294966936, [UIntPtr]::Zero) # WHEEL_DELTA * -3
-        Start-Sleep -Milliseconds 80
-      }
-      Start-Sleep -Milliseconds 250
-      $rect = $btn.Current.BoundingRectangle
-    }
-
-    $savedPos = [System.Windows.Forms.Cursor]::Position
     if ($rect.Width -gt 0 -and $rect.Height -gt 0 -and $rect.Top -ge $winRect.Top -and $rect.Bottom -le $winRect.Bottom) {
+      $savedPos = [System.Windows.Forms.Cursor]::Position
       $cx = [int]($rect.Left + $rect.Width / 2)
       $cy = [int]($rect.Top + $rect.Height / 2)
+      [HandoffWin32]::ForceForeground($hwnd)
       [HandoffWin32]::SetCursorPos($cx, $cy) | Out-Null
       Start-Sleep -Milliseconds 80
       [HandoffWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
@@ -189,7 +187,24 @@ function Copy-ViaTrustedActivation($hwnd, $root, $btn) {
       [HandoffWin32]::SetCursorPos($savedPos.X, $savedPos.Y) | Out-Null
       Start-Sleep -Milliseconds 500
       $clip = Get-Clipboard -Raw
-      if ($clip -and $clip -ne '__GEMINI_HANDOFF_PENDING__') {
+      if ($clip -and $clip.Trim() -ne '__GEMINI_HANDOFF_PENDING__') {
+        return $clip
+      }
+    }
+  } catch {}
+
+  # 4. Tier 2: Re-query fresh button + Focus + ENTER fallback
+  try {
+    $retryCopies = @(Get-ResponseCopyButtons $root)
+    if ($retryCopies.Count -gt 0) {
+      $btn2 = $retryCopies[$retryCopies.Count - 1]
+      $script:LastCopyBtn = $btn2
+      $btn2.SetFocus()
+      Start-Sleep -Milliseconds 150
+      [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+      Start-Sleep -Milliseconds 500
+      $clip = Get-Clipboard -Raw
+      if ($clip -and $clip.Trim() -ne '__GEMINI_HANDOFF_PENDING__') {
         return $clip
       }
     }
@@ -348,14 +363,15 @@ if ($finalCopies.Count -eq 0) {
   exit 4
 }
 
-# Click the latest response Copy button using trusted activation so Chromium allows navigator.clipboard.writeText
-$targetCopy = $finalCopies[$finalCopies.Count - 1]
-$reply = Copy-ViaTrustedActivation $hwnd $root $targetCopy
+# Scroll to bottom, re-query fresh Copy button, and click using trusted activation
+Start-Sleep -Milliseconds 600
+$script:LastCopyBtn = $finalCopies[$finalCopies.Count - 1]
+$reply = Copy-ViaTrustedActivation $hwnd $root
 if (-not $reply) {
-  $br = $targetCopy.Current.BoundingRectangle
+  $br = $script:LastCopyBtn.Current.BoundingRectangle
   $wr = $root.Current.BoundingRectangle
   $fgMatch = ([HandoffWin32]::GetForegroundWindow() -eq $hwnd)
-  Write-Error "UIA_EMPTY_CLIPBOARD: Trusted Copy activation did not populate clipboard. (dpiOk=$script:DpiOk fgMatch=$fgMatch btn='$($targetCopy.Current.Name)' rect=$([int]$br.Left),$([int]$br.Top),$([int]$br.Width)x$([int]$br.Height) win=$([int]$wr.Left),$([int]$wr.Top),$([int]$wr.Width)x$([int]$wr.Height))"
+  Write-Error "UIA_EMPTY_CLIPBOARD: Trusted Copy activation did not populate clipboard. (dpiOk=$script:DpiOk fgMatch=$fgMatch btn='$($script:LastCopyBtn.Current.Name)' rect=$([int]$br.Left),$([int]$br.Top),$([int]$br.Width)x$([int]$br.Height) win=$([int]$wr.Left),$([int]$wr.Top),$([int]$wr.Width)x$([int]$wr.Height))"
   exit 5
 }
 
