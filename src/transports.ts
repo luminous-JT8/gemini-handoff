@@ -47,8 +47,9 @@ public static class HandoffWin32 {
 '
 
 function Find-GeminiWindow {
+  # Strictly match the Gemini Desktop process — never match Antigravity/IDE/browser windows whose title happens to mention "Gemini"
   $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
-    ($_.ProcessName -match '^Gemini' -or $_.MainWindowTitle -match 'Gemini') -and $_.MainWindowHandle -ne 0
+    $_.ProcessName -match '^Gemini($|App)' -and $_.MainWindowHandle -ne 0
   }
   foreach ($p in $procs) {
     if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
@@ -125,12 +126,16 @@ function Has-StopButton($root) {
 }
 
 $hwnd = Find-GeminiWindow
+# Wait slightly longer after launch so Electron finishes rendering the webview & UIA tree
 if ($hwnd -eq [IntPtr]::Zero -and '${escapedExe}') {
   Start-Process -FilePath '${escapedExe}' | Out-Null
-  for ($w = 0; $w -lt 20; $w++) {
+  for ($w = 0; $w -lt 30; $w++) {
     Start-Sleep -Milliseconds 500
     $hwnd = Find-GeminiWindow
     if ($hwnd -ne [IntPtr]::Zero) { break }
+  }
+  if ($hwnd -ne [IntPtr]::Zero) {
+    Start-Sleep -Seconds 2
   }
 }
 
@@ -147,33 +152,44 @@ Start-Sleep -Milliseconds 500
 
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
 
-# Locate prompt Edit control
-$editCond = New-Object System.Windows.Automation.PropertyCondition(
-  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-  [System.Windows.Automation.ControlType]::Edit
+# Locate prompt input control (Edit or contenteditable Document) with brief retry while webview hydrates
+$editCond = New-Object System.Windows.Automation.OrCondition(
+  (New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Edit
+  )),
+  (New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Document
+  ))
 )
-$edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
 $targetEdit = $null
-$fallbackEdit = $null
-$maxBottom = -1.0
+for ($attempt = 0; $attempt -lt 10; $attempt++) {
+  $edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
+  $fallbackEdit = $null
+  $maxBottom = -1.0
 
-for ($i = 0; $i -lt $edits.Count; $i++) {
-  $e = $edits.Item($i)
-  try {
-    $rect = $e.Current.BoundingRectangle
-    if ($rect.Width -lt 40 -or $rect.Height -lt 16) { continue }
-    $n = $e.Current.Name
-    if ($n -match 'prompt|gemini|ask|message|提示|提问|输入') {
-      $targetEdit = $e
-      break
-    }
-    if ($rect.Bottom -gt $maxBottom) {
-      $maxBottom = $rect.Bottom
-      $fallbackEdit = $e
-    }
-  } catch {}
+  for ($i = 0; $i -lt $edits.Count; $i++) {
+    $e = $edits.Item($i)
+    try {
+      $rect = $e.Current.BoundingRectangle
+      if ($rect.Width -lt 40 -or $rect.Height -lt 16) { continue }
+      $ct = $e.Current.ControlType.ProgrammaticName
+      $n = $e.Current.Name
+      if ($n -match 'prompt|gemini|ask|message|提示|提问|输入') {
+        $targetEdit = $e
+        break
+      }
+      if ($ct -eq 'ControlType.Edit' -and $rect.Bottom -gt $maxBottom) {
+        $maxBottom = $rect.Bottom
+        $fallbackEdit = $e
+      }
+    } catch {}
+  }
+  if ($targetEdit) { break }
+  if ($fallbackEdit) { $targetEdit = $fallbackEdit; break }
+  Start-Sleep -Milliseconds 700
 }
-if (-not $targetEdit) { $targetEdit = $fallbackEdit }
 if (-not $targetEdit) {
   Write-Error "UIA_NO_INPUT: Could not locate the Gemini prompt input box."
   exit 3
