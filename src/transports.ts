@@ -48,6 +48,10 @@ public static class HandoffWin32 {
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+  public static void EnablePerMonitorDpi() {
+    try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch {}
+  }
   public static void ForceForeground(IntPtr hWnd) {
     if (IsIconic(hWnd)) ShowWindow(hWnd, 9);
     IntPtr fg = GetForegroundWindow();
@@ -62,6 +66,8 @@ public static class HandoffWin32 {
   }
 }
 '
+
+[HandoffWin32]::EnablePerMonitorDpi()
 
 function Find-GeminiWindow {
   # Strictly match the Gemini Desktop process — never match Antigravity/IDE/browser windows whose title happens to mention "Gemini"
@@ -148,7 +154,7 @@ function Copy-ViaTrustedActivation($hwnd, $root, $btn) {
     [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
     Start-Sleep -Milliseconds 500
     $clip = Get-Clipboard -Raw
-    if ($clip -and $clip -ne '__GEMINI_HANDOFF_PENDING__') {
+    if ($clip -and $clip.Trim() -ne '__GEMINI_HANDOFF_PENDING__') {
       return $clip
     }
   } catch {}
