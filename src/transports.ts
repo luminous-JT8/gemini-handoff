@@ -30,10 +30,8 @@ function buildWindowsUiaScript(exePath: string, timeoutSec: number): string {
   const escapedExe = exePath.replace(/'/g, "''");
   return `
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-Add-Type -AssemblyName System.Windows.Forms
 
+# MUST enable Per-Monitor V2 DPI awareness BEFORE loading UIAutomationClient or WinForms!
 Add-Type -TypeDefinition '
 using System;
 using System.Runtime.InteropServices;
@@ -49,8 +47,8 @@ public static class HandoffWin32 {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
-  public static void EnablePerMonitorDpi() {
-    try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch {}
+  public static bool EnablePerMonitorDpi() {
+    try { return SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { return false; }
   }
   public static void ForceForeground(IntPtr hWnd) {
     if (IsIconic(hWnd)) ShowWindow(hWnd, 9);
@@ -66,8 +64,11 @@ public static class HandoffWin32 {
   }
 }
 '
+$script:DpiOk = [HandoffWin32]::EnablePerMonitorDpi()
 
-[HandoffWin32]::EnablePerMonitorDpi()
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
 
 function Find-GeminiWindow {
   # Strictly match the Gemini Desktop process — never match Antigravity/IDE/browser windows whose title happens to mention "Gemini"
@@ -238,16 +239,10 @@ Start-Sleep -Milliseconds 500
 
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
 
-# Locate prompt input control (Edit or contenteditable Document) with brief retry while webview hydrates
-$editCond = New-Object System.Windows.Automation.OrCondition(
-  (New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-    [System.Windows.Automation.ControlType]::Edit
-  )),
-  (New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-    [System.Windows.Automation.ControlType]::Document
-  ))
+# Strictly locate ControlType.Edit prompt input box (NEVER ControlType.Document, which matches the entire Gemini webview page!)
+$editCond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.ControlType]::Edit
 )
 $targetEdit = $null
 for ($attempt = 0; $attempt -lt 10; $attempt++) {
@@ -260,13 +255,12 @@ for ($attempt = 0; $attempt -lt 10; $attempt++) {
     try {
       $rect = $e.Current.BoundingRectangle
       if ($rect.Width -lt 40 -or $rect.Height -lt 16) { continue }
-      $ct = $e.Current.ControlType.ProgrammaticName
       $n = $e.Current.Name
       if ($n -match 'prompt|gemini|ask|message|提示|提问|输入') {
         $targetEdit = $e
         break
       }
-      if ($ct -eq 'ControlType.Edit' -and $rect.Bottom -gt $maxBottom) {
+      if ($rect.Bottom -gt $maxBottom) {
         $maxBottom = $rect.Bottom
         $fallbackEdit = $e
       }
@@ -358,8 +352,10 @@ if ($finalCopies.Count -eq 0) {
 $targetCopy = $finalCopies[$finalCopies.Count - 1]
 $reply = Copy-ViaTrustedActivation $hwnd $root $targetCopy
 if (-not $reply) {
-  # Restore prompt to clipboard so fallback UX remains intact
-  Write-Error "UIA_EMPTY_CLIPBOARD: Trusted Copy activation did not populate clipboard."
+  $br = $targetCopy.Current.BoundingRectangle
+  $wr = $root.Current.BoundingRectangle
+  $fgMatch = ([HandoffWin32]::GetForegroundWindow() -eq $hwnd)
+  Write-Error "UIA_EMPTY_CLIPBOARD: Trusted Copy activation did not populate clipboard. (dpiOk=$script:DpiOk fgMatch=$fgMatch btn='$($targetCopy.Current.Name)' rect=$([int]$br.Left),$([int]$br.Top),$([int]$br.Width)x$([int]$br.Height) win=$([int]$wr.Left),$([int]$wr.Top),$([int]$wr.Width)x$([int]$wr.Height))"
   exit 5
 }
 
