@@ -35,7 +35,7 @@ export const DEFAULT_CONFIG: HandoffConfig = {
   defaultModelHint: "Gemini 2.5 Pro / Thinking",
   cliCommand: "gemini",
   apiModel: "gemini-2.5-pro",
-  desktopTimeoutSec: 180,
+  desktopTimeoutSec: 90,
   limits: {
     maxFilesPerTask: 20,
     maxFileBytes: 40_000,
@@ -110,7 +110,7 @@ export function loadConfig(): HandoffConfig {
         parsed.desktopTimeoutSec,
         DEFAULT_CONFIG.desktopTimeoutSec,
         15,
-        600
+        150
       ),
       limits: {
         maxFilesPerTask: clampNumber(

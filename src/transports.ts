@@ -39,10 +39,27 @@ using System;
 using System.Runtime.InteropServices;
 public static class HandoffWin32 {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+  public static void ForceForeground(IntPtr hWnd) {
+    if (IsIconic(hWnd)) ShowWindow(hWnd, 9);
+    IntPtr fg = GetForegroundWindow();
+    if (fg == hWnd) return;
+    uint dummy;
+    uint fgThread = GetWindowThreadProcessId(fg, out dummy);
+    uint curThread = GetCurrentThreadId();
+    if (fgThread != curThread) AttachThreadInput(curThread, fgThread, true);
+    BringWindowToTop(hWnd);
+    SetForegroundWindow(hWnd);
+    if (fgThread != curThread) AttachThreadInput(curThread, fgThread, false);
+  }
 }
 '
 
@@ -112,34 +129,49 @@ function Get-ResponseCopyButtons($root) {
   return $matches
 }
 
-function Copy-ViaTrustedActivation($hwnd, $btn) {
+function Copy-ViaTrustedActivation($hwnd, $root, $btn) {
   Set-Clipboard -Value '__GEMINI_HANDOFF_PENDING__'
+  [HandoffWin32]::ForceForeground($hwnd)
+  Start-Sleep -Milliseconds 200
+
+  # Scroll button into the visible viewport (Gemini responses can extend below the window bottom)
   try {
     $scroll = $btn.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern)
     if ($scroll) { $scroll.ScrollIntoView() }
   } catch {}
-  Start-Sleep -Milliseconds 200
-
-  [HandoffWin32]::SetForegroundWindow($hwnd) | Out-Null
-  Start-Sleep -Milliseconds 150
+  Start-Sleep -Milliseconds 250
 
   # Tier 1: Focus button + keyboard ENTER (creates Chromium transient userActivation without moving mouse)
   try {
     $btn.SetFocus()
-    Start-Sleep -Milliseconds 120
+    Start-Sleep -Milliseconds 150
     [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-    Start-Sleep -Milliseconds 450
+    Start-Sleep -Milliseconds 500
     $clip = Get-Clipboard -Raw
     if ($clip -and $clip -ne '__GEMINI_HANDOFF_PENDING__') {
       return $clip
     }
   } catch {}
 
-  # Tier 2: Real mouse click on button center (restoring cursor position right after)
+  # Tier 2: Re-read bounds after scrolling and perform real mouse click inside window bounds
   try {
-    $savedPos = [System.Windows.Forms.Cursor]::Position
+    $winRect = $root.Current.BoundingRectangle
     $rect = $btn.Current.BoundingRectangle
-    if ($rect.Width -gt 0 -and $rect.Height -gt 0) {
+    if ($rect.Bottom -gt $winRect.Bottom -or $rect.Top -lt $winRect.Top) {
+      # Scroll chat pane down using PageDown so the action bar enters the viewport
+      $cxWin = [int]($winRect.Left + $winRect.Width / 2)
+      $cyWin = [int]($winRect.Top + $winRect.Height / 2)
+      [HandoffWin32]::SetCursorPos($cxWin, $cyWin) | Out-Null
+      for ($s = 0; $s -lt 6; $s++) {
+        [HandoffWin32]::mouse_event(0x0800, 0, 0, [uint32]4294966936, [UIntPtr]::Zero) # WHEEL_DELTA * -3
+        Start-Sleep -Milliseconds 80
+      }
+      Start-Sleep -Milliseconds 250
+      $rect = $btn.Current.BoundingRectangle
+    }
+
+    $savedPos = [System.Windows.Forms.Cursor]::Position
+    if ($rect.Width -gt 0 -and $rect.Height -gt 0 -and $rect.Top -ge $winRect.Top -and $rect.Bottom -le $winRect.Bottom) {
       $cx = [int]($rect.Left + $rect.Width / 2)
       $cy = [int]($rect.Top + $rect.Height / 2)
       [HandoffWin32]::SetCursorPos($cx, $cy) | Out-Null
@@ -148,7 +180,7 @@ function Copy-ViaTrustedActivation($hwnd, $btn) {
       [HandoffWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
       Start-Sleep -Milliseconds 100
       [HandoffWin32]::SetCursorPos($savedPos.X, $savedPos.Y) | Out-Null
-      Start-Sleep -Milliseconds 450
+      Start-Sleep -Milliseconds 500
       $clip = Get-Clipboard -Raw
       if ($clip -and $clip -ne '__GEMINI_HANDOFF_PENDING__') {
         return $clip
@@ -195,10 +227,7 @@ if ($hwnd -eq [IntPtr]::Zero) {
   exit 2
 }
 
-if ([HandoffWin32]::IsIconic($hwnd)) {
-  [HandoffWin32]::ShowWindow($hwnd, 9) | Out-Null
-}
-[HandoffWin32]::SetForegroundWindow($hwnd) | Out-Null
+[HandoffWin32]::ForceForeground($hwnd)
 Start-Sleep -Milliseconds 500
 
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
@@ -311,7 +340,7 @@ if ($finalCopies.Count -eq 0) {
 
 # Click the latest response Copy button using trusted activation so Chromium allows navigator.clipboard.writeText
 $targetCopy = $finalCopies[$finalCopies.Count - 1]
-$reply = Copy-ViaTrustedActivation $hwnd $targetCopy
+$reply = Copy-ViaTrustedActivation $hwnd $root $targetCopy
 if (-not $reply) {
   # Restore prompt to clipboard so fallback UX remains intact
   Write-Error "UIA_EMPTY_CLIPBOARD: Trusted Copy activation did not populate clipboard."
