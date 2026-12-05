@@ -97,7 +97,11 @@ function Get-ResponseCopyButtons($root) {
     $b = $btns.Item($i)
     try {
       $n = $b.Current.Name
-      if ($n -match '^(Copy response|Copy|复制回复|复制)$' -or $n -match 'Copy response|复制回复') {
+      # Match response-level Copy button while strictly excluding "Copy code" and "Copy prompt"
+      if (
+        ($n -match 'Copy response|复制回复|^(Copy|复制)$') -and
+        ($n -notmatch 'code|prompt|代码|提示')
+      ) {
         $rect = $b.Current.BoundingRectangle
         if ($rect.Width -gt 0 -and $rect.Height -gt 0) {
           $matches += $b
@@ -106,6 +110,53 @@ function Get-ResponseCopyButtons($root) {
     } catch {}
   }
   return $matches
+}
+
+function Copy-ViaTrustedActivation($hwnd, $btn) {
+  Set-Clipboard -Value '__GEMINI_HANDOFF_PENDING__'
+  try {
+    $scroll = $btn.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern)
+    if ($scroll) { $scroll.ScrollIntoView() }
+  } catch {}
+  Start-Sleep -Milliseconds 200
+
+  [HandoffWin32]::SetForegroundWindow($hwnd) | Out-Null
+  Start-Sleep -Milliseconds 150
+
+  # Tier 1: Focus button + keyboard ENTER (creates Chromium transient userActivation without moving mouse)
+  try {
+    $btn.SetFocus()
+    Start-Sleep -Milliseconds 120
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Start-Sleep -Milliseconds 450
+    $clip = Get-Clipboard -Raw
+    if ($clip -and $clip -ne '__GEMINI_HANDOFF_PENDING__') {
+      return $clip
+    }
+  } catch {}
+
+  # Tier 2: Real mouse click on button center (restoring cursor position right after)
+  try {
+    $savedPos = [System.Windows.Forms.Cursor]::Position
+    $rect = $btn.Current.BoundingRectangle
+    if ($rect.Width -gt 0 -and $rect.Height -gt 0) {
+      $cx = [int]($rect.Left + $rect.Width / 2)
+      $cy = [int]($rect.Top + $rect.Height / 2)
+      [HandoffWin32]::SetCursorPos($cx, $cy) | Out-Null
+      Start-Sleep -Milliseconds 80
+      [HandoffWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+      [HandoffWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+      Start-Sleep -Milliseconds 100
+      [HandoffWin32]::SetCursorPos($savedPos.X, $savedPos.Y) | Out-Null
+      Start-Sleep -Milliseconds 450
+      $clip = Get-Clipboard -Raw
+      if ($clip -and $clip -ne '__GEMINI_HANDOFF_PENDING__') {
+        return $clip
+      }
+    }
+  } catch {}
+
+  return $null
 }
 
 function Has-StopButton($root) {
@@ -258,14 +309,12 @@ if ($finalCopies.Count -eq 0) {
   exit 4
 }
 
-# Click the latest response Copy button to capture lossless Markdown
+# Click the latest response Copy button using trusted activation so Chromium allows navigator.clipboard.writeText
 $targetCopy = $finalCopies[$finalCopies.Count - 1]
-Invoke-OrClick $targetCopy | Out-Null
-Start-Sleep -Milliseconds 500
-
-$reply = Get-Clipboard -Raw
+$reply = Copy-ViaTrustedActivation $hwnd $targetCopy
 if (-not $reply) {
-  Write-Error "UIA_EMPTY_CLIPBOARD: Copy button clicked, but clipboard was empty."
+  # Restore prompt to clipboard so fallback UX remains intact
+  Write-Error "UIA_EMPTY_CLIPBOARD: Trusted Copy activation did not populate clipboard."
   exit 5
 }
 
