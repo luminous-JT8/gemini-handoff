@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4F8CFF"/>
+      <stop offset="50%" stop-color="#8A6CFF"/>
+      <stop offset="100%" stop-color="#38D9A9"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="104" height="104" rx="26" fill="url(#g)" fill-opacity="0.16" stroke="url(#g)" stroke-width="4"/>
+  <!-- Gemini 4-point spark -->
+  <path d="M64 26 C66 47, 81 62, 102 64 C81 66, 66 81, 64 102 C62 81, 47 66, 26 64 C47 62, 62 47, 64 26 Z" fill="url(#g)"/>
+  <!-- Handoff relay arcs -->
+  <path d="M32 36 A40 40 0 0 1 92 32" fill="none" stroke="#8A6CFF" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M96 92 A40 40 0 0 1 36 96" fill="none" stroke="#38D9A9" stroke-width="4.5" stroke-linecap="round"/>
+</svg>
