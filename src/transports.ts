@@ -277,10 +277,20 @@ if (-not $targetEdit) {
 
 $copyBefore = @(Get-ResponseCopyButtons $root).Count
 
-# Focus input, paste prompt from clipboard, and send
+# Focus input, verify Gemini is truly the foreground window (NEVER paste into Antigravity or another app!), then paste & send
+[HandoffWin32]::ForceForeground($hwnd)
+Start-Sleep -Milliseconds 250
+if ([HandoffWin32]::GetForegroundWindow() -ne $hwnd) {
+  Write-Error "UIA_FOCUS_FAILED: Gemini Desktop did not become the foreground window; aborted paste safely."
+  exit 6
+}
 try { $targetEdit.SetFocus() } catch {}
 Invoke-OrClick $targetEdit | Out-Null
 Start-Sleep -Milliseconds 250
+if ([HandoffWin32]::GetForegroundWindow() -ne $hwnd) {
+  Write-Error "UIA_FOCUS_FAILED: Lost Gemini Desktop focus before paste; aborted safely."
+  exit 6
+}
 [System.Windows.Forms.SendKeys]::SendWait('^v')
 Start-Sleep -Milliseconds 450
 
