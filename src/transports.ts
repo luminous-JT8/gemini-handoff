@@ -116,7 +116,7 @@ function Get-Buttons($root) {
 
 function Get-ResponseCopyButtons($root) {
   $btns = Get-Buttons $root
-  $matches = @()
+  $found = New-Object System.Collections.ArrayList
   for ($i = 0; $i -lt $btns.Count; $i++) {
     $b = $btns.Item($i)
     try {
@@ -128,12 +128,12 @@ function Get-ResponseCopyButtons($root) {
       ) {
         $rect = $b.Current.BoundingRectangle
         if ($rect.Width -gt 0 -and $rect.Height -gt 0) {
-          $matches += $b
+          [void]$found.Add($b)
         }
       }
     } catch {}
   }
-  return $matches
+  return ,$found.ToArray()
 }
 
 function Copy-ViaTrustedActivation($hwnd, $root) {
