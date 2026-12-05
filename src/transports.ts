@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { HandoffConfig, HandoffTransport } from "./config.js";
 import { launchDesktopApp, resolveDesktopExecutable, writeClipboard } from "./platform.js";
 
@@ -31,7 +34,7 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms
 
-Add-Type @"
+Add-Type -TypeDefinition '
 using System;
 using System.Runtime.InteropServices;
 public static class HandoffWin32 {
@@ -41,7 +44,7 @@ public static class HandoffWin32 {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
 }
-"@
+'
 
 function Find-GeminiWindow {
   $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
@@ -289,21 +292,42 @@ async function runDesktopAuto(
   }
 
   const script = buildWindowsUiaScript(exePath ?? "", input.config.desktopTimeoutSec);
-  const encodedScript = Buffer.from(script, "utf16le").toString("base64");
+  const tmpScriptPath = path.join(
+    os.tmpdir(),
+    `gemini-handoff-uia-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.ps1`
+  );
+  // Prepend UTF-8 BOM so Windows PowerShell 5.1 decodes CJK regex literals accurately
+  fs.writeFileSync(tmpScriptPath, "\uFEFF" + script, "utf8");
   const timeoutMs = (input.config.desktopTimeoutSec + 20) * 1000;
 
   return new Promise((resolve) => {
     let settled = false;
+    const cleanup = () => {
+      try {
+        fs.rmSync(tmpScriptPath, { force: true });
+      } catch {
+        // ignore
+      }
+    };
     const finish = (res: TransportDispatchResult) => {
       if (!settled) {
         settled = true;
+        cleanup();
         resolve(res);
       }
     };
 
     const child = spawn(
       "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", encodedScript],
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-STA",
+        "-File",
+        tmpScriptPath,
+      ],
       {
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
