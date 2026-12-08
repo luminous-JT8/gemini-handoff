@@ -1,5 +1,6 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { getHandoffHomeDir } from "./config.js";
 
@@ -36,6 +37,37 @@ export function findSystemChromium(): string | null {
     if (p && fs.existsSync(p)) return p;
   }
   return null;
+}
+
+/** 150ms 快速探测本地代理端口是否处于监听状态 */
+function isTcpReachable(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = net.createConnection({ host, port });
+    const done = (ok: boolean) => { sock.destroy(); resolve(ok); };
+    sock.setTimeout(150);
+    sock.once("connect", () => done(true));
+    sock.once("timeout", () => done(false));
+    sock.once("error", () => done(false));
+  });
+}
+
+/** 自动探测可用代理（环境变量优先，其次读取 Windows 注册表 ProxyServer 并校验端口可达） */
+export async function detectLocalProxy(): Promise<string | undefined> {
+  const envProxy = (process.env.GEMINI_HANDOFF_PROXY || process.env.HTTPS_PROXY || process.env.HTTP_PROXY || "").trim();
+  if (envProxy) return envProxy;
+  if (process.platform !== "win32") return undefined;
+  try {
+    const out = execFileSync("reg", ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings", "/v", "ProxyServer"], { encoding: "utf8", timeout: 1500, windowsHide: true });
+    const m = out.match(/ProxyServer\s+REG_SZ\s+(\S+)/i);
+    if (!m) return undefined;
+    const raw = m[1].includes("=") ? m[1].split(";").find((s) => /^https?=/i.test(s))?.split("=")[1] : m[1];
+    if (!raw) return undefined;
+    const urlStr = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+    const u = new URL(urlStr);
+    const port = Number(u.port || 80);
+    if (await isTcpReachable(u.hostname, port)) return urlStr;
+  } catch {}
+  return undefined;
 }
 
 /**

@@ -1,5 +1,5 @@
 import { chromium } from "playwright-core";
-import { findSystemChromium, GEMINI_WEB_URL, getWebProfileDir, launchWebLoginWindow } from "./web-browser.js";
+import { detectLocalProxy, findSystemChromium, GEMINI_WEB_URL, getWebProfileDir, launchWebLoginWindow } from "./web-browser.js";
 
 export interface WebTransportResult {
   ok: boolean;
@@ -9,48 +9,49 @@ export interface WebTransportResult {
 }
 
 /** 浏览器端执行：提取最新一条 Gemini 回复并保留代码块围栏 Markdown */
-const EXTRACT_LATEST_REPLY_FN = `() => {
+function extractLatestReplyInPage(): string {
   const nodes = document.querySelectorAll('model-response, message-content, .model-response-text, [data-test-id="model-response"]');
   if (!nodes.length) return "";
   const last = nodes[nodes.length - 1];
-  const root = last.querySelector('.markdown, .model-response-text') || last;
+  const root = last.querySelector(".markdown, .model-response-text") || last;
 
-  function toMd(node) {
+  function toMd(node: Node): string {
     if (node.nodeType === 3) return node.textContent || "";
     if (node.nodeType !== 1) return "";
-    const tag = node.tagName.toLowerCase();
+    const el = node as Element;
+    const tag = el.tagName.toLowerCase();
     if (tag === "button" || tag === "mat-icon" || tag === "svg") return "";
     if (tag === "pre") {
-      const code = node.querySelector("code");
+      const code = el.querySelector("code");
       const cls = (code && code.className) || "";
-      const m = cls.match(/language-([\\w-]+)/);
+      const m = cls.match(/language-([\w-]+)/);
       const lang = m ? m[1] : "";
-      const text = (code ? code.textContent : node.textContent) || "";
-      return "\\n\`\`\`" + lang + "\\n" + text.replace(/\\n+$/, "") + "\\n\`\`\`\\n\\n";
+      const text = (code ? code.textContent : el.textContent) || "";
+      return "\n```" + lang + "\n" + text.replace(/\n+$/, "") + "\n```\n\n";
     }
-    if (tag === "code" && (!node.parentElement || node.parentElement.tagName.toLowerCase() !== "pre")) {
-      return "\`" + (node.textContent || "") + "\`";
+    if (tag === "code" && (!el.parentElement || el.parentElement.tagName.toLowerCase() !== "pre")) {
+      return "`" + (el.textContent || "") + "`";
     }
-    if (tag === "br") return "\\n";
+    if (tag === "br") return "\n";
     let inner = "";
-    for (const child of node.childNodes) inner += toMd(child);
-    if (tag === "p" || tag === "div") return inner.trim() ? inner.trim() + "\\n\\n" : "";
-    if (tag === "li") return "- " + inner.trim() + "\\n";
-    if (/^h[1-6]$/.test(tag)) return "#".repeat(Number(tag[1])) + " " + inner.trim() + "\\n\\n";
+    for (const child of Array.from(el.childNodes)) inner += toMd(child);
+    if (tag === "p" || tag === "div") return inner.trim() ? inner.trim() + "\n\n" : "";
+    if (tag === "li") return "- " + inner.trim() + "\n";
+    if (/^h[1-6]$/.test(tag)) return "#".repeat(Number(tag[1])) + " " + inner.trim() + "\n\n";
     return inner;
   }
-  return toMd(root).replace(/\\n{3,}/g, "\\n\\n").trim();
-}`;
+  return toMd(root).replace(/\n{3,}/g, "\n\n").trim();
+}
 
 /** 浏览器端执行：检测页面是否仍在生成回答 */
-const IS_GENERATING_FN = `() => {
+function isGeneratingInPage(): boolean {
   const btns = Array.from(document.querySelectorAll('button, [role="button"]'));
   return btns.some((b) => {
     const label = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).trim();
     const rect = b.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 && /Stop generating|Stop response|停止生成|停止回答|^Stop$|^停止$/i.test(label);
   });
-}`;
+}
 
 /**
  * 通过独立持久化后台浏览器执行网页端 Gemini 投递与抓取：
@@ -63,6 +64,7 @@ export async function dispatchViaWebAuto(promptText: string, timeoutSec: number)
   }
 
   const profileDir = getWebProfileDir();
+  const proxyServer = await detectLocalProxy();
   const timeoutMs = Math.max(20, Math.min(180, timeoutSec)) * 1000;
   let context: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | null = null;
 
@@ -70,6 +72,8 @@ export async function dispatchViaWebAuto(promptText: string, timeoutSec: number)
     context = await chromium.launchPersistentContext(profileDir, {
       executablePath,
       headless: true,
+      ...(proxyServer ? { proxy: { server: proxyServer } } : {}),
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
       viewport: { width: 1280, height: 900 },
       args: ["--disable-blink-features=AutomationControlled", "--no-first-run"],
     });
@@ -105,20 +109,15 @@ export async function dispatchViaWebAuto(promptText: string, timeoutSec: number)
       };
     }
 
-    // 通过 DOM 直接注入文本并触发 input 事件（不碰系统剪贴板、不抢前台焦点）
+    // 先清空可能残留的旧草稿，再用 keyboard.insertText 写入（不碰系统剪贴板、100% 激活 Quill/Angular 发送按钮）
     await editor.click();
-    await editor.evaluate((el, text) => {
-      if (el.tagName.toLowerCase() === "textarea") {
-        (el as HTMLTextAreaElement).value = text;
-      } else {
-        el.textContent = text;
-      }
-      el.dispatchEvent(new InputEvent("input", { bubbles: true, data: text, inputType: "insertText" }));
-    }, promptText);
-    await page.waitForTimeout(350);
+    await page.keyboard.press("Control+A");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.insertText(promptText);
+    await page.waitForTimeout(500);
 
-    // 优先点击发送按钮，兜底使用 Enter 发送
-    const sendBtn = page.locator('button[aria-label*="Send"], button[aria-label*="发送"], button.send-button').first();
+    // 优先点击明确的「发送 / Send」按钮，兜底使用 Enter
+    const sendBtn = page.locator('button[aria-label="发送"], button[aria-label="Send message"], button[aria-label*="Send"], button[aria-label*="发送"], button.send-button').first();
     if ((await sendBtn.count()) > 0 && (await sendBtn.isVisible()) && (await sendBtn.isEnabled())) {
       await sendBtn.click();
     } else {
@@ -133,9 +132,13 @@ export async function dispatchViaWebAuto(promptText: string, timeoutSec: number)
 
     while (Date.now() < deadline) {
       await page.waitForTimeout(1000);
-      const generating = Boolean(await page.evaluate(IS_GENERATING_FN));
+      const regionBlocked = await page.evaluate(() => /尚未在你所在的地区推出|not available in your country|\(1060\)/i.test(document.body.innerText || ""));
+      if (regionBlocked) {
+        return { ok: false, transportUsed: "web_auto", error: "网页端 Gemini 返回地区限制 (1060)，请检查代理节点或设置 GEMINI_HANDOFF_PROXY 环境变量。" };
+      }
+      const generating = Boolean(await page.evaluate(isGeneratingInPage));
       if (generating) sawGenerating = true;
-      const text = String((await page.evaluate(EXTRACT_LATEST_REPLY_FN)) || "").trim();
+      const text = String((await page.evaluate(extractLatestReplyInPage)) || "").trim();
 
       if (text.length > 0 && !generating) {
         if (text === lastText) {
