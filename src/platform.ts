@@ -44,8 +44,9 @@ export function writeClipboard(text: string): Promise<ClipboardResult> {
       args = [
         "-NoProfile",
         "-NonInteractive",
+        "-STA",
         "-Command",
-        "$bytes = [Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()); $str = [Text.Encoding]::UTF8.GetString($bytes); Set-Clipboard -Value $str",
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $bytes = [Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()); $str = [Text.Encoding]::UTF8.GetString($bytes); $ok = $false; for ($i = 0; $i -lt 5; $i++) { try { Set-Clipboard -Value $str -ErrorAction Stop; $ok = $true; break } catch { Start-Sleep -Milliseconds 120 } }; if (-not $ok) { Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::SetText($str) }",
       ];
     } else if (platform === "darwin") {
       cmd = "pbcopy";
