@@ -4,6 +4,13 @@ An open-source **Antigravity** plugin (MCP Server + Skill) that **automatically 
 
 > **You only decide two things**: ① whether the plugin is on (`ask` / `manual` / `off`), and ② which recommended subtasks to check off. Packing, sending, waiting, and compact summary collection all happen automatically.
 
+### ⚡ One-Sentence Install (Copy to Your Antigravity Agent)
+
+> Copy and send this directly to your local Antigravity Agent:
+> ```text
+> Clone https://github.com/luminous-JT8/gemini-handoff, run scripts/install.ps1 (or npm install && npm run build and sync to ~/.gemini/config/plugins/gemini-handoff), run npm test to verify, and guide me to reload the gemini-handoff plugin.
+> ```
+
 ---
 
 ## Why This Exists
@@ -68,11 +75,29 @@ Switch modes anytime via `handoff_config` (or just tell Antigravity):
 
 ---
 
+## Dynamic Island Sidecar Panel & Auto-Routing Rules
+
+- **Always-On Routing Rules (`rules/AGENTS.md`)**: Once `gemini-handoff` is enabled, its routing rule is automatically injected into every new conversation so Antigravity proactively identifies high-ROI handoff opportunities (multi-file audits, long-doc summaries, standalone modules) instead of sitting idle.
+- **Dynamic Island Sidecar (`... → Plugins → Gemini Desktop Handoff`)**:
+  - **Live Glow & Feedback**: Ambient glass pill at idle, rotating cobalt-cyan glow with elapsed timer during packing/dispatching/waiting, emerald completion pulse with saved Tokens & section count, and coral-red alert on fallback/error.
+  - **One-Click Controls**: Toggle master switch, switch `ask / manual / off`, switch 4 transports, inspect recent handoff responses, and edit `desktopAppPath` without restarting Antigravity.
+  - **Zero-Backend UI Preview**: Open [`sidecars/panel/preview.html`](./sidecars/panel/preview.html) directly in any browser to inspect all Dynamic Island states offline.
+
+---
+
 ## Installation (Antigravity Plugin)
 
-1. Clone this repository into your Antigravity plugins directory:
+### Option A: Windows One-Click Script (Recommended)
+```powershell
+git clone https://github.com/luminous-JT8/gemini-handoff.git
+cd gemini-handoff
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
+```
+
+### Option B: Manual Install
+1. Clone this repository into your Antigravity plugins directory (use a real directory on Windows, not a top-level Junction):
    ```bash
-   git clone <your-repo-url> ~/.gemini/config/plugins/gemini-handoff
+   git clone https://github.com/luminous-JT8/gemini-handoff.git ~/.gemini/config/plugins/gemini-handoff
    cd ~/.gemini/config/plugins/gemini-handoff
    npm install
    npm run build
@@ -81,9 +106,7 @@ Switch modes anytime via `handoff_config` (or just tell Antigravity):
    ```bash
    npm test
    ```
-3. Configure your local Gemini Desktop path (optional — e.g. on Windows):
-   Tell Antigravity:
-   > Configure `gemini-handoff` with `desktopAppPath` set to `F:\Gemini\App` and mode `ask`.
+3. Reload `gemini-handoff` once in Antigravity's Plugin Manager, then open the Dynamic Island panel from `... → Plugins → Gemini Desktop Handoff`.
 
 ---
 
@@ -119,6 +142,12 @@ Real task: **Full Security & Ergonomics Audit of `gemini-handoff`** (8 TypeScrip
 - [x] Live MCP `stdio` integration test: full `initialize` → `tools/list` → `tools/call` lifecycle + error survival (`npm test`)
 - [x] Local E2E smoke test with Gemini Desktop client (`F:\Gemini\App\Gemini.exe`) via live Antigravity MCP server
 - [x] Real A/B Token comparison recorded in this README
+
+## Compliance Boundaries & Disclaimer
+
+- **Local-Only, Zero Private API Hacking**: `gemini-handoff` runs 100% locally. It never intercepts cookies, never reverse-engineers undocumented web/mobile APIs, and never relays your files through third-party servers.
+- **User-Controlled Automation**: `desktop_auto` interacts strictly with your own locally logged-in Gemini Desktop window via standard Windows UI Automation (with foreground-window verification before pasting) and gracefully falls back to `clipboard` if anything is ambiguous.
+- **Disclaimer**: This is an independent open-source community plugin and is not affiliated with or endorsed by Google. Please comply with Google Gemini's and Antigravity's Terms of Service when using local automation or CLI/API engines.
 
 ## License
 

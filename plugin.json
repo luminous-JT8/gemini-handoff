@@ -1,7 +1,7 @@
 {
   "name": "gemini-handoff",
   "displayName": "Gemini Desktop Handoff",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "logo": "assets/logo.svg",
   "description": "Zero-copy-paste task handoff from Antigravity to Gemini (hybrid engine: local Gemini Desktop UIA automation, official Gemini CLI, Gemini API, or clipboard fallback) with zero-token-relay packing and strict Token ROI caps.",
   "suggestedPrompts": [
