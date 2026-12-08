@@ -32,6 +32,9 @@ function buildWindowsUiaScript(exePath: string, timeoutSec: number): string {
 $ErrorActionPreference = 'Stop'
 
 # MUST enable Per-Monitor V2 DPI awareness BEFORE loading UIAutomationClient or WinForms!
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -TypeDefinition '
 using System;
 using System.Runtime.InteropServices;
@@ -107,11 +110,46 @@ function Invoke-OrClick($el) {
 }
 
 function Get-Buttons($root) {
-  $cond = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-    [System.Windows.Automation.ControlType]::Button
-  )
-  return $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+  try {
+    $cond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Button
+    )
+    $res = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    if ($null -eq $res) { return @() }
+    return $res
+  } catch {
+    return @()
+  }
+}
+
+function Start-NewGeminiChat($hwnd, $root) {
+  # 优先在 UIA 按钮中查找「发起新对话 / 新对话 / New chat」并点击；找不到时使用官方快捷键 Ctrl+Shift+O
+  $clicked = $false
+  $btns = Get-Buttons $root
+  for ($i = 0; $i -lt $btns.Count; $i++) {
+    $b = $btns.Item($i)
+    try {
+      $n = $b.Current.Name
+      if ($n -match '^(New chat|Start new chat|发起新对话|新对话|新建对话|开启新对话)' -and $b.Current.IsEnabled) {
+        $rect = $b.Current.BoundingRectangle
+        if ($rect.Width -gt 0 -and $rect.Height -gt 0) {
+          if (Invoke-OrClick $b) {
+            $clicked = $true
+            break
+          }
+        }
+      }
+    } catch {}
+  }
+  if (-not $clicked) {
+    [HandoffWin32]::ForceForeground($hwnd)
+    Start-Sleep -Milliseconds 200
+    if ([HandoffWin32]::GetForegroundWindow() -eq $hwnd) {
+      [System.Windows.Forms.SendKeys]::SendWait('^+o')
+    }
+  }
+  Start-Sleep -Milliseconds 850
 }
 
 function Get-ResponseCopyButtons($root) {
@@ -254,14 +292,29 @@ Start-Sleep -Milliseconds 500
 
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
 
+# 每次外包任务投递前先开启全新对话，避免混入旧会话上下文
+Start-NewGeminiChat $hwnd $root
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+
 # Strictly locate ControlType.Edit prompt input box (NEVER ControlType.Document, which matches the entire Gemini webview page!)
 $editCond = New-Object System.Windows.Automation.PropertyCondition(
   [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
   [System.Windows.Automation.ControlType]::Edit
 )
 $targetEdit = $null
-for ($attempt = 0; $attempt -lt 10; $attempt++) {
-  $edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
+for ($attempt = 0; $attempt -lt 12; $attempt++) {
+  $edits = $null
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+    $edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
+  } catch {
+    Start-Sleep -Milliseconds 700
+    continue
+  }
+  if ($null -eq $edits) {
+    Start-Sleep -Milliseconds 700
+    continue
+  }
   $fallbackEdit = $null
   $maxBottom = -1.0
 
