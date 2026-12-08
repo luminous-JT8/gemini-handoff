@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { HandoffConfig, HandoffTransport } from "./config.js";
 import { launchDesktopApp, resolveDesktopExecutable, writeClipboard } from "./platform.js";
+import { dispatchViaWebAuto } from "./web-transport.js";
 
 export interface TransportDispatchInput {
   promptText: string;
@@ -772,6 +773,28 @@ export async function dispatchViaTransport(
   switch (transport) {
     case "desktop_auto":
       return runDesktopAuto(input);
+    case "web_auto": {
+      const webRes = await dispatchViaWebAuto(input.promptText, input.config.desktopTimeoutSec);
+      if (webRes.ok && webRes.responseText) {
+        return {
+          transportUsed: "web_auto",
+          automated: true,
+          replyText: webRes.responseText,
+          clipboardCopied: false,
+          desktopLaunched: false,
+          diagnostics: ["web_auto completed in background persistent browser without stealing mouse/focus."],
+        };
+      }
+      const clipFallback = await writeClipboard(input.promptText);
+      return {
+        transportUsed: "web_auto",
+        automated: false,
+        clipboardCopied: clipFallback.ok,
+        desktopLaunched: false,
+        fallbackReason: webRes.error ?? "web_auto failed; prompt copied to clipboard as fallback.",
+        diagnostics: [webRes.error ?? "web_auto fallback"],
+      };
+    }
     case "gemini_cli":
       return runGeminiCli(input);
     case "api":

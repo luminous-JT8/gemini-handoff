@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 export type HandoffMode = "ask" | "manual" | "off";
-export type HandoffTransport = "desktop_auto" | "gemini_cli" | "api" | "clipboard";
+export type HandoffTransport = "desktop_auto" | "web_auto" | "gemini_cli" | "api" | "clipboard";
 
 export interface HandoffLimits {
   maxFilesPerTask: number;
@@ -76,6 +76,7 @@ export function loadConfig(): HandoffConfig {
         : DEFAULT_CONFIG.mode;
     const transport: HandoffTransport =
       parsed.transport === "desktop_auto" ||
+      parsed.transport === "web_auto" ||
       parsed.transport === "gemini_cli" ||
       parsed.transport === "api" ||
       parsed.transport === "clipboard"

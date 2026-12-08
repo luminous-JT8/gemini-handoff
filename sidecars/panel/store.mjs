@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -76,6 +77,25 @@ export function resolveDesktopExecutable(configuredPath) {
     }
   } catch {}
   return null;
+}
+
+/** 弹出独立持久化浏览器窗口供首次登录网页端 Gemini */
+export function launchWebLoginWindow() {
+  const profileDir = path.join(getHomeDir(), "web-profile");
+  fs.mkdirSync(profileDir, { recursive: true });
+  const localApp = process.env.LOCALAPPDATA || "";
+  const candidates = [
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    path.join(localApp, "Google\\Chrome\\Application\\chrome.exe"),
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+  ];
+  const exe = candidates.find((p) => p && fs.existsSync(p));
+  if (!exe) return { ok: false, message: "未检测到本机 Chrome 或 Edge" };
+  const child = spawn(exe, [`--user-data-dir=${profileDir}`, "--no-first-run", "--no-default-browser-check", "https://gemini.google.com/app"], { detached: true, stdio: "ignore", windowsHide: false });
+  child.unref();
+  return { ok: true, message: "已弹出独立浏览器窗口，请登录 Google 账号后关闭窗口" };
 }
 
 /** 读取累计 Token 节省账本与最近记录 */

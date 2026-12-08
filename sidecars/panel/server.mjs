@@ -2,7 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig, saveConfig, readLiveStatus, resetLiveStatus, resolveDesktopExecutable, readStats } from "./store.mjs";
+import { loadConfig, saveConfig, readLiveStatus, resetLiveStatus, resolveDesktopExecutable, readStats, launchWebLoginWindow } from "./store.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BIND_HOST = "127.0.0.1";
@@ -56,6 +56,10 @@ const server = http.createServer((req, res) => {
   if (url.pathname === "/api/status/reset" && req.method === "POST") {
     resetLiveStatus();
     return sendJson(res, 200, getStatePayload());
+  }
+
+  if (url.pathname === "/api/web-login" && req.method === "POST") {
+    return sendJson(res, 200, launchWebLoginWindow());
   }
 
   if (url.pathname === "/api/config" && req.method === "POST") {

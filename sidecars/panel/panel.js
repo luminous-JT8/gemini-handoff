@@ -1,5 +1,5 @@
 // Gemini Handoff 灵动岛侧栏面板前端逻辑 - 状态渲染
-const TRANSPORT_LABELS = { desktop_auto: "桌面自动", gemini_cli: "Gemini CLI", api: "官方 API", clipboard: "剪贴板" };
+const TRANSPORT_LABELS = { web_auto: "网页后台", desktop_auto: "桌面自动", gemini_cli: "Gemini CLI", api: "官方 API", clipboard: "剪贴板" };
 const RUNNING_PHASES = new Set(["packing", "dispatching", "waiting_reply", "collecting"]);
 const PHASE_TITLES = {
   idle: "Gemini Handoff · 待机", packing: "零中转打包磁盘上下文",
@@ -76,7 +76,7 @@ function render(data) {
   badge.className = "badge " + (on ? "on" : "off");
   document.getElementById("masterSwitch").className = "switch " + (on ? "on" : "");
   document.querySelectorAll("#modeGroup .btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === cfg.mode));
-  document.querySelectorAll("#transportGroup .btn").forEach((b) => b.classList.toggle("active", b.dataset.transport === cfg.transport));
+  document.querySelectorAll("[data-transport]").forEach((b) => b.classList.toggle("active", b.dataset.transport === cfg.transport));
 
   const dp = document.getElementById("desktopPath");
   const ts = document.getElementById("timeoutSec");
@@ -175,7 +175,16 @@ document.getElementById("masterSwitch").addEventListener("click", () => {
   updateConfig(isOn ? { enabled: false, mode: "off" } : { enabled: true, mode: "ask" }, isOn ? "已关闭插件" : "已开启插件 (ask)");
 });
 document.querySelectorAll("#modeGroup .btn").forEach((b) => b.addEventListener("click", () => updateConfig({ mode: b.dataset.mode }, "已切换模式: " + b.dataset.mode)));
-document.querySelectorAll("#transportGroup .btn").forEach((b) => b.addEventListener("click", () => updateConfig({ transport: b.dataset.transport }, "已切换引擎: " + b.dataset.transport)));
+document.querySelectorAll("[data-transport]").forEach((b) => b.addEventListener("click", () => updateConfig({ transport: b.dataset.transport }, "已切换引擎: " + b.dataset.transport)));
+const webLoginBtn = document.getElementById("webLoginBtn");
+if (webLoginBtn) {
+  webLoginBtn.addEventListener("click", async () => {
+    if (window.__MOCK_MODE__) { showToast("预览模式：真实侧栏将弹出独立 Chrome/Edge 登录窗口"); return; }
+    const res = await fetch("/api/web-login", { method: "POST" });
+    const data = await res.json();
+    showToast(data.message || "已触发登录窗口");
+  });
+}
 document.getElementById("saveBtn").addEventListener("click", () => {
   const desktopAppPath = document.getElementById("desktopPath").value.trim();
   const desktopTimeoutSec = Math.max(15, Math.min(150, parseInt(document.getElementById("timeoutSec").value, 10) || 90));

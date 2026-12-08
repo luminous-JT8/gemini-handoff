@@ -43,12 +43,12 @@ export function createServer(): McpServer {
   // 1. handoff_config
   server.tool(
     "handoff_config",
-    "Get or update gemini-handoff plugin settings: enable/disable, mode (ask | manual | off), transport (desktop_auto | gemini_cli | api | clipboard), Gemini desktop app path, CLI command, API model, and timeout.",
+    "Get or update gemini-handoff plugin settings: enable/disable, mode (ask | manual | off), transport (desktop_auto | web_auto | gemini_cli | api | clipboard), Gemini desktop app path, CLI command, API model, and timeout.",
     {
       action: z.enum(["get", "set"]).default("get"),
       enabled: z.boolean().optional(),
       mode: z.enum(["ask", "manual", "off"]).optional(),
-      transport: z.enum(["desktop_auto", "gemini_cli", "api", "clipboard"]).optional(),
+      transport: z.enum(["desktop_auto", "web_auto", "gemini_cli", "api", "clipboard"]).optional(),
       desktopAppPath: z.string().optional(),
       autoLaunchDesktop: z.boolean().optional(),
       defaultModelHint: z.string().optional(),
@@ -112,7 +112,7 @@ export function createServer(): McpServer {
   // 2. handoff_run (primary zero-touch automated handoff)
   server.tool(
     "handoff_run",
-    "One-shot zero-copy-paste handoff: reads local files directly from disk, dispatches to Gemini via configured transport (desktop_auto | gemini_cli | api | clipboard), waits for the reply, saves full output to .handoff/inbox/, and returns ONLY a compact <=4KB summary + code section index.",
+    "One-shot zero-copy-paste handoff: reads local files directly from disk, dispatches to Gemini via configured transport (desktop_auto | web_auto | gemini_cli | api | clipboard), waits for the reply, saves full output to .handoff/inbox/, and returns ONLY a compact <=4KB summary + code section index.",
     {
       title: z.string().min(2).max(120),
       goal: z.string().min(10).max(4000),
@@ -123,7 +123,7 @@ export function createServer(): McpServer {
         .enum(["markdown", "code_blocks", "unified_diff", "json"])
         .optional(),
       constraints: z.array(z.string()).max(15).optional(),
-      transport: z.enum(["desktop_auto", "gemini_cli", "api", "clipboard"]).optional(),
+      transport: z.enum(["desktop_auto", "web_auto", "gemini_cli", "api", "clipboard"]).optional(),
     },
     async (args) => {
       const cfg = loadConfig();

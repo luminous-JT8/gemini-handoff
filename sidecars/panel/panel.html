@@ -59,10 +59,14 @@
   <div class="card">
     <div class="label">执行引擎 (Transport)</div>
     <div class="seg-2" id="transportGroup">
+      <button class="btn" data-transport="web_auto">网页端后台<span class="sub">web_auto · 不抢鼠标</span></button>
+      <button class="btn" data-transport="gemini_cli">Gemini CLI<span class="sub">gemini_cli · 纯后台可并行</span></button>
       <button class="btn" data-transport="desktop_auto">桌面端自动<span class="sub">desktop_auto · 0费用</span></button>
-      <button class="btn" data-transport="gemini_cli">Gemini CLI<span class="sub">gemini_cli · 纯后台</span></button>
       <button class="btn" data-transport="api">官方 API<span class="sub">api · GEMINI_API_KEY</span></button>
-      <button class="btn" data-transport="clipboard">剪贴板兜底<span class="sub">clipboard · 手动</span></button>
+    </div>
+    <div style="display:flex;gap:6px;margin-top:6px;">
+      <button class="btn" data-transport="clipboard" style="flex:1;" id="clipTransportBtn">剪贴板兜底</button>
+      <button class="btn" id="webLoginBtn" style="flex:1.4;border-color:rgba(76,110,245,0.45);">🌐 登录网页端 Gemini</button>
     </div>
   </div>
 
